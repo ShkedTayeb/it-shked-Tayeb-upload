@@ -50,21 +50,32 @@
         meta = await api("sign_upload", { project_id: pid, file_name: f.name, size: f.size, mime: f.type });
         saveFile(k, meta);
       }
-      await new Promise((resolve, reject) => {
-        const up = new tus.Upload(f, {
-          endpoint: TUS,
-          retryDelays: [0, 3000, 5000, 10000, 20000, 40000, 60000],
-          headers: { apikey: C.publishableKey, "x-signature": meta.token },
-          uploadDataDuringCreation: true,
-          removeFingerprintOnSuccess: true,
-          metadata: { bucketName: meta.bucket, objectName: meta.object, contentType: f.type || "application/octet-stream", cacheControl: "3600" },
-          chunkSize: 6 * 1024 * 1024,
-          onError: reject,
-          onProgress: (a, b) => { ui.bar.style.width = `${(100 * a / b).toFixed(1)}%`; ui.st.textContent = `${(100 * a / b).toFixed(0)}%`; },
-          onSuccess: resolve,
+      // Big videos go up in parts (each under the storage per-file limit); finished parts are remembered.
+      const total = f.size || 1;
+      meta.done = meta.done || [];
+      const doneBytes = () => meta.uploads.filter((_, i) => meta.done.includes(i)).reduce((a, u) => a + (u.end - u.start), 0);
+      for (let i = 0; i < meta.uploads.length; i++) {
+        if (meta.done.includes(i)) continue;
+        const u = meta.uploads[i];
+        const blob = meta.uploads.length === 1 ? f : f.slice(u.start, u.end, f.type);
+        await new Promise((resolve, reject) => {
+          const up = new tus.Upload(blob, {
+            endpoint: TUS,
+            retryDelays: [0, 3000, 5000, 10000, 20000, 40000, 60000],
+            headers: { apikey: C.publishableKey, "x-signature": u.token },
+            uploadDataDuringCreation: true,
+            removeFingerprintOnSuccess: true,
+            metadata: { bucketName: meta.bucket, objectName: u.object, contentType: f.type || "application/octet-stream", cacheControl: "3600" },
+            chunkSize: 6 * 1024 * 1024,
+            onError: reject,
+            onProgress: (a) => { const p = 100 * (doneBytes() + a) / total; ui.bar.style.width = `${p.toFixed(1)}%`; ui.st.textContent = `${p.toFixed(0)}%`; },
+            onSuccess: resolve,
+          });
+          up.findPreviousUploads().then((prev) => { if (prev.length) up.resumeFromPreviousUpload(prev[0]); up.start(); });
         });
-        up.findPreviousUploads().then((prev) => { if (prev.length) up.resumeFromPreviousUpload(prev[0]); up.start(); });
-      });
+        meta.done.push(i);
+        saveFile(k, meta);
+      }
       await api("file_done", { project_id: pid, file_id: meta.file_id });
       ui.st.textContent = "اكتمل ✓"; ui.st.className = "st ok";
     } catch (e) {
