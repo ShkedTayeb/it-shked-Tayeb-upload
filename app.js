@@ -5,7 +5,7 @@
   });
   const C = window.ST_CONFIG;
   const API = `https://${C.projectRef}.supabase.co/functions/v1/ingest`;
-  const TUS = `https://${C.projectRef}.storage.supabase.co/storage/v1/upload/resumable`;
+  const TUS = `https://${C.projectRef}.storage.supabase.co/storage/v1/upload/resumable/sign`;
   const $ = (id) => document.getElementById(id);
   const LS = { pass: "st_pass", pid: "st_project", files: "st_files" };
   let uploading = 0;
