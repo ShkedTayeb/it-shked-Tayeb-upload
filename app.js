@@ -1,4 +1,8 @@
 (() => {
+  window.addEventListener("error", (e) => {
+    const m = document.getElementById("msg");
+    if (m) { m.className = "bad"; m.textContent = "خطأ بالصفحة: " + (e.message || "غير معروف"); }
+  });
   const C = window.ST_CONFIG;
   const API = `https://${C.projectRef}.supabase.co/functions/v1/ingest`;
   const TUS = `https://${C.projectRef}.storage.supabase.co/storage/v1/upload/resumable`;
@@ -145,7 +149,16 @@
     } catch (e) { msg(e.message, "bad"); }
     $("startBtn").disabled = false;
   };
-  $("files").onchange = (e) => handleFiles(e.target.files);
+  // iOS: after "Add", the phone may first prepare/compress the videos before the page receives them.
+  $("files").addEventListener("click", () => msg("بعد ما تختار المقاطع وتضغط إضافة، الموبايل ممكن ياخذ شوية وقت يجهزها، خل الصفحة مفتوحة."));
+  const onPick = async (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = "";  // allow picking the same files again after a failure
+    if (!list.length) { msg("ما وصل أي ملف من الموبايل، جرّب تختار مرة ثانية.", "bad"); return; }
+    msg(`وصلت ${list.length} ملفات، جاري الرفع...`);
+    try { await handleFiles(list); } catch (err) { msg("صار خطأ: " + (err.message || err), "bad"); }
+  };
+  $("files").addEventListener("change", onPick);
   $("doneBtn").onclick = async () => {
     $("doneBtn").disabled = true;
     try {
