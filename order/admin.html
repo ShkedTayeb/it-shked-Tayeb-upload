@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#d9480f">
+<title>شكد طيب: لوحة الإدارة</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div><h1>لوحة إدارة شكد طيب</h1><small id="updated"></small></div><span id="live" class="tag">…</span></header>
+<main>
+  <div id="test" class="banner hidden">نسخة تجريبية.</div>
+  <div id="noLink" class="card hidden">هذا الرابط غير صالح.</div>
+
+  <div id="app" class="hidden">
+    <div class="tabs">
+      <button data-tab="live" class="on">الطلبات</button>
+      <button data-tab="rest">المطاعم</button>
+      <button data-tab="money">الكشوف</button>
+      <button data-tab="comp">الشكاوى</button>
+    </div>
+
+    <section data-pane="live"><div id="liveList"></div></section>
+    <section data-pane="rest" class="hidden"><div id="restList"></div></section>
+    <section data-pane="money" class="hidden">
+      <div class="card"><button class="sec" data-a="build_settlements">إعداد كشوف الأسبوع الماضي</button>
+      <p class="muted">الكشوف تتجهز تلقائيًا كل سبت. هذا الزر يعيد إعداد المسودات.</p></div>
+      <div id="setList"></div>
+    </section>
+    <section data-pane="comp" class="hidden"><div id="compList"></div></section>
+  </div>
+</main>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+const token = tokenFromHash("shkad_admin_token");
+let state = null;
+let busy = false;
+
+if (window.ORDER_CONFIG.testMode) $("#test").classList.remove("hidden");
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("[data-pane]").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== b.dataset.tab));
+});
+
+const fmtTime = (t) => t ? new Date(t).toLocaleString("ar-IQ", { timeZone: "Asia/Baghdad", hour: "numeric", minute: "2-digit", day: "numeric", month: "short" }) : "";
+const SET_AR = { DRAFT: "مسودة", PENDING_REVIEW: "بانتظار المراجعة", APPROVED: "صادر", PARTIALLY_PAID: "مدفوع جزئيًا", PAID: "مدفوع", OVERDUE: "متأخر" };
+const KIND_AR = { not_received: "الزبون يقول ما وصله", refused_at_door: "رفض الاستلام عند الباب", cancelled_but_received: "المطعم ألغى والزبون يقول وصله",
+                  late_cancel_request: "إلغاء متأخر رفضه المطعم", quality: "جودة", wrong_items: "أصناف غلط", other: "أخرى" };
+
+function render() {
+  const live = state.live;
+  $("#liveList").innerHTML = live.length ? live.map((o) => {
+    const cls = ["COMPLETED"].includes(o.status) ? "green" : ["CANCELLED", "NO_RESTAURANT", "DISPUTED"].includes(o.status) ? "red" : "amber";
+    return `<div class="card"><div class="row" style="align-items:center"><b>#${o.order_no}</b>
+      <span class="tag ${cls}">${STATUS_AR[o.status]}</span><span class="tag">${o.channel === "web" ? "ويب" : "واتساب"}</span></div>
+      <p style="margin:6px 0">${esc(o.customer_name || "")} · <a href="tel:+${esc(o.customer_phone)}">+${esc(o.customer_phone)}</a> · ${fmtTime(o.created_at)}</p>
+      <p class="muted" style="margin:0">${o.restaurant_name ? "المطعم: " + esc(o.restaurant_name) : o.offered_to ? "معروض على: " + esc(o.offered_to) : ""}
+        · محاولات ${o.attempts} · ${iqd(o.grand_total_iqd)} · عمولة ${iqd(o.commission_iqd)}</p>
+      ${o.open_complaints ? `<p class="tag red">شكوى مفتوحة</p>` : ""}
+      <div class="row" style="margin-top:6px">
+        ${o.status === "WAITING_RESTAURANT" ? `<button class="sec" data-a="redispatch" data-ref="${o.order_id}">تحويل لمطعم ثاني</button>` : ""}
+        ${["WAITING_RESTAURANT", "ACCEPTED", "PREPARING", "DISPUTED"].includes(o.status) ? `<button class="sec bad" data-a="cancel_order" data-ref="${o.order_id}">إلغاء</button>` : ""}
+        ${["DELIVERED", "DISPUTED"].includes(o.status) ? `<button class="sec ok" data-a="complete_order" data-ref="${o.order_id}">إكمال الطلب</button>` : ""}
+      </div></div>`;
+  }).join("") : `<div class="card muted">ماكو طلبات خلال آخر 12 ساعة.</div>`;
+
+  $("#restList").innerHTML = state.restaurants.map((r) => `<div class="card">
+      <div class="row" style="align-items:center"><b>${esc(r.name)}</b>
+      <span class="tag ${r.open_now ? "green" : "red"}">${r.open_now ? "يستقبل الطلبات" : r.orders_paused ? "موقوف مؤقتًا" : "مغلق"}</span>
+      ${r.over_cap ? `<span class="tag red">تجاوز سقف الدين</span>` : ""}${r.overdue ? `<span class="tag red">متأخر بالسداد</span>` : ""}</div>
+      <div class="lines"><div><span>المستحق للمنصة</span><span>${iqd(r.balance_iqd)}</span></div>
+      <div><span>سقف الدين</span><span>${iqd(r.debt_cap_iqd)}</span></div>
+      <div><span>عروض آخر 30 يوم</span><span>${r.offers_30d}</span></div>
+      <div><span>نسبة الرفض وعدم الرد</span><span>${r.reject_rate == null ? "—" : r.reject_rate + "%"}</span></div>
+      <div><span>التنبيه</span><span>${r.notify_channel === "web" ? "صفحة الويب" : "واتساب"}</span></div></div>
+      <div class="row" style="margin-top:6px">
+        <button class="sec ok" data-a="restaurant" data-ref="${r.id}" data-v="open">فتح</button>
+        <button class="sec" data-a="restaurant" data-ref="${r.id}" data-v="pause">إيقاف مؤقت</button>
+        <button class="sec bad" data-a="restaurant" data-ref="${r.id}" data-v="close">إغلاق</button>
+        <button class="sec" data-a="restaurant" data-ref="${r.id}" data-v="${r.notify_channel === "web" ? "whatsapp" : "web"}">
+          ${r.notify_channel === "web" ? "التنبيه على واتساب" : "التنبيه على الويب"}</button>
+      </div>
+      <details style="margin-top:8px"><summary>تسجيل دفعة من المطعم</summary>
+        <label>المبلغ بالدينار</label><input inputmode="numeric" data-amt="${r.id}">
+        <label>طريقة الدفع</label><select data-method="${r.id}"><option value="cash">نقدًا</option><option value="zain_cash">زين كاش</option><option value="superki">سوبر كي</option></select>
+        <label>رقم العملية (لزين كاش وسوبر كي)</label><input data-txref="${r.id}">
+        <p></p><button class="main" data-a="payment" data-ref="${r.id}">تسجيل الدفعة</button>
+      </details></div>`).join("");
+
+  $("#setList").innerHTML = state.settlements.length ? `<div class="card"><table>
+    <tr><th>المطعم</th><th>الأسبوع</th><th>العمولة</th><th>المدفوع</th><th>المستحق</th><th>الحالة</th><th></th></tr>
+    ${state.settlements.map((s) => `<tr><td>${esc(s.restaurant)}</td><td>${s.week_start}</td><td>${iqd(s.commission_total_iqd)}</td>
+      <td>${iqd(s.payments_total_iqd)}</td><td>${iqd(s.closing_balance_iqd)}</td>
+      <td><span class="tag ${s.status === "OVERDUE" ? "red" : s.status === "PAID" ? "green" : ""}">${SET_AR[s.status] || s.status}</span></td>
+      <td>${["DRAFT", "PENDING_REVIEW"].includes(s.status) ? `<button class="sec" data-a="approve_settlement" data-ref="${s.id}">اعتماد وإرسال</button>` : ""}</td></tr>`).join("")}
+    </table></div>` : `<div class="card muted">ما في كشوف بعد.</div>`;
+
+  $("#compList").innerHTML = state.complaints.length ? state.complaints.map((k) => `<div class="card">
+      <b>طلب #${k.order_no}</b> · ${KIND_AR[k.kind] || esc(k.kind)} · ${fmtTime(k.created_at)}
+      ${k.details ? `<p class="muted">${esc(k.details)}</p>` : ""}</div>`).join("") : `<div class="card muted">ماكو شكاوى مفتوحة.</div>`;
+
+  $("#updated").textContent = "آخر تحديث " + fmtTime(new Date());
+}
+
+async function refresh() {
+  if (busy) return;
+  if (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+  const s = await api({ op: "admin.state", token });
+  $("#live").textContent = s.result === "ok" ? "متصل" : "غير متصل";
+  $("#live").className = "tag " + (s.result === "ok" ? "green" : "red");
+  if (s.result === "no_session") { $("#app").classList.add("hidden"); $("#noLink").classList.remove("hidden"); return; }
+  if (s.result !== "ok") return;
+  state = s;
+  render();
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-a]");
+  if (!b) return;
+  const body = { op: "admin.action", token, action: b.dataset.a, ref: b.dataset.ref || "", value: b.dataset.v };
+  if (b.dataset.a === "payment") {
+    const id = b.dataset.ref;
+    const amount = Number(String($(`[data-amt="${id}"]`).value).replace(/[^0-9]/g, ""));
+    if (!amount) { toast("اكتب المبلغ."); return; }
+    body.extra = { amount_iqd: amount, method: $(`[data-method="${id}"]`).value, ref: $(`[data-txref="${id}"]`).value.trim() || undefined };
+    body.value = "دفعة مسجلة من لوحة الإدارة";
+  }
+  b.disabled = true;
+  busy = true;
+  const r = await api(body);
+  busy = false;
+  const ok = { ok: "تم", recorded: "سجلنا الدفعة ✅", cancelled: "تم إلغاء الطلب", completed: "اكتمل الطلب وتسجلت العمولة",
+               offered: "انعرض على مطعم ثاني", no_restaurant: "ما لگينا مطعم ثاني", built: "تجهزت الكشوف", approved: "اعتمدنا الكشف" };
+  toast(ok[r.result] || say(r.result), 4000);
+  refresh();
+});
+
+if (!token) {
+  $("#noLink").classList.remove("hidden");
+} else {
+  $("#app").classList.remove("hidden");
+  refresh();
+  setInterval(refresh, 5000);
+}
+</script>
+</body>
+</html>

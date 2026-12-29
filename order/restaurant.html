@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#d9480f">
+<title>شكد طيب: صفحة المطعم</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div><h1 id="rname">صفحة المطعم</h1><small id="rstate"></small></div><span id="live" class="tag">…</span></header>
+<main>
+  <div id="test" class="banner hidden">نسخة تجريبية.</div>
+  <div id="noLink" class="card hidden">هذا الرابط غير صالح. اطلب رابط مطعمك من إدارة شكد طيب.</div>
+
+  <div id="app" class="hidden">
+    <div class="card" id="soundCard">
+      <b>🔔 شغّل صوت التنبيه</b>
+      <p class="muted">اضغط مرة وحدة حتى يرن التلفون أول ما يجي طلب. خلّي الصفحة مفتوحة والشاشة شغالة.</p>
+      <button class="main" id="soundBtn">تشغيل التنبيه</button>
+    </div>
+
+    <div class="tabs">
+      <button data-tab="orders" class="on">الطلبات</button>
+      <button data-tab="items">الأصناف</button>
+      <button data-tab="account">الحساب</button>
+    </div>
+
+    <section data-pane="orders">
+      <div id="offers"></div>
+      <h3 class="cat">طلبات قيد التنفيذ</h3>
+      <div id="active"></div>
+    </section>
+
+    <section data-pane="items" class="hidden">
+      <div class="card">
+        <b>حالة المطعم</b>
+        <div class="row" style="margin-top:8px">
+          <button class="sec ok" data-cmd="open">فتح</button>
+          <button class="sec" data-cmd="pause">إيقاف مؤقت</button>
+          <button class="sec bad" data-cmd="close">إغلاق</button>
+        </div>
+      </div>
+      <div class="card"><b>الأصناف المتاحة</b><p class="muted">اضغط على صنف خلص حتى يوقف، ومرة ثانية حتى يرجع.</p><div id="items"></div></div>
+    </section>
+
+    <section data-pane="account" class="hidden">
+      <div class="card" id="today"></div>
+      <div class="card" id="balance"></div>
+      <div class="card"><b>كشوف الأسابيع</b><div id="statements"></div></div>
+    </section>
+  </div>
+</main>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+const token = tokenFromHash("shkad_restaurant_token");
+let seenOffers = new Set(JSON.parse(sessionStorage.getItem("seen") || "[]"));
+let state = null;
+let busy = false;
+
+if (window.ORDER_CONFIG.testMode) $("#test").classList.remove("hidden");
+
+$("#soundBtn").onclick = async () => { await enableSound(); beep(1); $("#soundCard").classList.add("hidden"); };
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("[data-pane]").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== b.dataset.tab));
+});
+
+const NEXT = {
+  ACCEPTED: [["PREPARING", "بدأ التجهيز"]],
+  PREPARING: [["READY", "جاهز"]],
+  READY: [["OUT_FOR_DELIVERY", "خرج للتوصيل"]],
+  OUT_FOR_DELIVERY: [["DELIVERED", "تم التسليم"]],
+};
+
+function linesHtml(items) {
+  return (items || []).map((i) => `<div><span>${esc(i.name)} × ${i.quantity}</span><span>${iqd(i.line_total_iqd)}</span></div>`).join("");
+}
+
+function render() {
+  const r = state.restaurant || {};
+  $("#rname").textContent = r.restaurant_name || "صفحة المطعم";
+  $("#rstate").textContent = r.open_now ? "مفتوح ويستقبل الطلبات" : r.orders_paused ? "موقوف مؤقتًا" : "مغلق";
+
+  $("#offers").innerHTML = state.offers.map((o) => `<div class="card offer">
+      <div class="row" style="align-items:center"><b>🔔 طلب جديد رقم ${o.order_no}</b>
+      <span class="timer" data-exp="${o.expires_at}">${o.seconds_left}</span></div>
+      <div class="lines">${linesHtml(o.items)}</div>
+      ${o.notes ? `<p><b>ملاحظات:</b> ${esc(o.notes)}</p>` : ""}
+      <div class="lines"><div><span>الأصناف</span><span>${iqd(o.items_total_iqd)}</span></div>
+      <div><span>التوصيل</span><span>${iqd(o.delivery_fee_iqd)}</span></div>
+      <div class="total"><span>تستلم من الزبون</span><span>${iqd(o.grand_total_iqd)}</span></div></div>
+      <p class="muted">المسافة تقريبًا ${(o.distance_m / 1000).toFixed(1)} كم · عمولة المنصة ${iqd(o.commission_iqd)}</p>
+      <div class="row"><button class="main" data-a="accept" data-ref="${o.attempt_id}">قبول</button>
+      <button class="sec bad" data-a="reject" data-ref="${o.attempt_id}">رفض</button></div></div>`).join("");
+
+  $("#active").innerHTML = state.orders.length ? state.orders.map((o) => `<div class="card">
+      <div class="row" style="align-items:center"><b>طلب رقم ${o.order_no}</b><span class="tag green">${STATUS_AR[o.status]}</span></div>
+      <p style="margin:6px 0"><b>${esc(o.customer_name || "زبون")}</b> · <a href="tel:+${esc(o.customer_phone)}">+${esc(o.customer_phone)}</a>
+      · <a href="${mapLink(o.lat, o.lng)}" target="_blank" rel="noopener">📍 موقع الزبون</a></p>
+      <div class="lines">${linesHtml(o.items)}<div class="total"><span>تستلم نقدًا</span><span>${iqd(o.grand_total_iqd)}</span></div></div>
+      ${o.notes ? `<p><b>ملاحظات:</b> ${esc(o.notes)}</p>` : ""}
+      ${o.cancel_requested && ["ACCEPTED", "PREPARING"].includes(o.status) ? `<div class="banner">الزبون يطلب إلغاء الطلب. توافق؟
+        <div class="row" style="margin-top:6px"><button class="sec" data-a="answer_cancel" data-ref="${o.order_id}" data-v="yes">موافق على الإلغاء</button>
+        <button class="sec" data-a="answer_cancel" data-ref="${o.order_id}" data-v="no">لا، الطلب جاهز</button></div></div>` : ""}
+      <div class="row">${(NEXT[o.status] || []).map(([s, l]) => `<button class="main" data-a="status" data-ref="${o.order_id}" data-v="${s}">${l}</button>`).join("")}</div>
+      <div class="row" style="margin-top:6px">
+        ${["ACCEPTED", "PREPARING"].includes(o.status) ? `<button class="sec" data-a="cancel" data-ref="${o.order_id}" data-v="إلغاء من المطعم">إلغاء الطلب</button>` : ""}
+        ${["OUT_FOR_DELIVERY", "DELIVERED"].includes(o.status) ? `<button class="sec" data-a="refused" data-ref="${o.order_id}">الزبون رفض الاستلام</button>` : ""}
+      </div>
+      ${o.status === "DELIVERED" ? `<p class="muted">ننتظر تأكيد الزبون، ويكتمل تلقائيًا بعد 90 دقيقة إن لم تكن هناك شكوى.</p>` : ""}
+    </div>`).join("") : `<div class="card muted">ماكو طلبات قيد التنفيذ.</div>`;
+
+  $("#items").innerHTML = state.items.map((i) => `<button class="sec" style="width:100%;margin:4px 0;text-align:right"
+      data-a="item" data-ref="${i.menu_item_id}" data-v="${i.is_available ? "off" : "on"}">
+      ${i.is_available ? "✅" : "⛔"} ${esc(i.name_ar)}</button>`).join("") || `<p class="muted">ماكو أصناف مسجلة لمطعمكم.</p>`;
+
+  const t = state.today || {};
+  $("#today").innerHTML = `<b>اليوم</b><div class="lines"><div><span>طلبات مكتملة</span><span>${t.completed || 0}</span></div>
+    <div><span>قيمة الأصناف</span><span>${iqd(t.items_total_iqd)}</span></div>
+    <div><span>عمولة المنصة 15%</span><span>${iqd(t.commission_iqd)}</span></div></div>`;
+  $("#balance").innerHTML = `<b>المستحق للمنصة الآن</b><div class="status">${iqd(r.balance_iqd)}</div>
+    <p class="muted">سقف الدين ${iqd(r.debt_cap_iqd)}. بعده تتوقف الطلبات لحد السداد. السداد نقدًا أو زين كاش أو سوبر كي.</p>`;
+  $("#statements").innerHTML = state.statements.length ? `<table><tr><th>الأسبوع</th><th>الطلبات</th><th>المستحق</th><th>الحالة</th></tr>
+    ${state.statements.map((s) => `<tr><td>${s.week_start} إلى ${s.week_end}</td><td>${s.completed_orders}</td>
+      <td>${iqd(s.closing_balance_iqd)}</td><td>${{ APPROVED: "صادر", PARTIALLY_PAID: "مدفوع جزئيًا", PAID: "مدفوع", OVERDUE: "متأخر" }[s.status] || s.status}</td></tr>`).join("")}</table>`
+    : `<p class="muted">ما صدر كشف بعد. الكشف يصدر كل سبت عن الأسبوع اللي قبله.</p>`;
+}
+
+function tickTimers() {
+  document.querySelectorAll("[data-exp]").forEach((el) => {
+    const s = Math.max(0, Math.round((new Date(el.dataset.exp) - Date.now()) / 1000));
+    el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  });
+}
+
+async function refresh() {
+  if (busy) return;
+  const s = await api({ op: "restaurant.state", token });
+  $("#live").textContent = s.result === "ok" ? "متصل" : "غير متصل";
+  $("#live").className = "tag " + (s.result === "ok" ? "green" : "red");
+  if (s.result === "no_session") { $("#app").classList.add("hidden"); $("#noLink").classList.remove("hidden"); return; }
+  if (s.result !== "ok") return;
+  state = s;
+  const fresh = s.offers.filter((o) => !seenOffers.has(o.attempt_id));
+  if (fresh.length) {
+    beep(4);
+    fresh.forEach((o) => seenOffers.add(o.attempt_id));
+    sessionStorage.setItem("seen", JSON.stringify([...seenOffers].slice(-50)));
+  }
+  render();
+  tickTimers();
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-a], button[data-cmd]");
+  if (!b) return;
+  b.disabled = true;
+  busy = true;
+  const body = b.dataset.cmd
+    ? { op: "restaurant.action", token, action: "command", ref: b.dataset.cmd }
+    : { op: "restaurant.action", token, action: b.dataset.a, ref: b.dataset.ref, value: b.dataset.v };
+  const r = await api(body);
+  busy = false;
+  const ok = { accepted: "✅ الطلب صار لكم", rejected: "تم رفض الطلب", ok: "تم", cancelled: "تم إلغاء الطلب",
+               disputed: "سجلنا رفض الزبون، والإدارة راح تراجعه", referred_to_admin: "الطلب مستمر وأبلغنا الإدارة",
+               open: "المطعم مفتوح ✅", close: "المطعم مغلق", pause: "أوقفنا الطلبات الجديدة مؤقتًا", resume: "رجعت الطلبات" };
+  toast(ok[r.result] || say(r.result));
+  refresh();
+});
+
+if (!token) {
+  $("#noLink").classList.remove("hidden");
+} else {
+  $("#app").classList.remove("hidden");
+  refresh();
+  setInterval(refresh, 4000);
+  setInterval(tickTimers, 1000);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#d9480f">
+<title>شكد طيب: اطلب أكلك</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div><h1>شكد طيب</h1><small>اطلب أكلك من أقرب مطعم</small></div><small id="who"></small></header>
+<main>
+  <div id="test" class="banner hidden">نسخة تجريبية: الطلبات تروح لمطعم تجريبي فقط.</div>
+
+  <!-- 1. name and phone -->
+  <section id="start" class="hidden">
+    <div class="card">
+      <h2 style="margin-top:0">أهلاً وسهلاً بك</h2>
+      <p class="muted">اكتب اسمك ورقمك حتى يتواصل وياك المطعم عند التوصيل.</p>
+      <label for="name">الاسم</label>
+      <input id="name" autocomplete="name" maxlength="40">
+      <label for="phone">رقم التلفون</label>
+      <input id="phone" inputmode="tel" autocomplete="tel" placeholder="07xxxxxxxxx" maxlength="20">
+      <p></p>
+      <button class="main" id="startBtn">ابدأ الطلب</button>
+    </div>
+  </section>
+
+  <!-- 2. menu -->
+  <section id="menu" class="hidden"><div id="menuList"></div></section>
+
+  <!-- 3. checkout -->
+  <section id="checkout" class="hidden">
+    <div class="card">
+      <h2 style="margin-top:0">ملخص طلبك</h2>
+      <div class="lines" id="sumLines"></div>
+    </div>
+    <div class="card">
+      <label for="notes">ملاحظة للمطعم (اختياري)</label>
+      <textarea id="notes" rows="2" maxlength="300" placeholder="مثلاً: بدون بصل"></textarea>
+      <label>موقع التوصيل</label>
+      <button class="sec" id="locBtn" style="width:100%">📍 مشاركة موقعي</button>
+      <p class="muted" id="locNote">نحتاج موقعك حتى نوصل الطلب لأقرب مطعم.</p>
+    </div>
+    <div class="row">
+      <button class="sec" id="backBtn">رجوع للقائمة</button>
+    </div>
+  </section>
+
+  <!-- 4. order status -->
+  <section id="track" class="hidden"><div id="orders"></div>
+    <button class="sec" id="newBtn" style="width:100%">طلب جديد</button>
+  </section>
+</main>
+
+<div class="bar hidden" id="cartBar"><div class="in"><button class="main" id="cartBtn"></button></div></div>
+<div class="bar hidden" id="confirmBar"><div class="in"><button class="main" id="confirmBtn" disabled>تأكيد الطلب</button></div></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+const KEY = "shkad_customer_token";
+let token = localStorage.getItem(KEY);
+let menu = { items: [] };
+let cart = JSON.parse(localStorage.getItem("shkad_cart") || "{}");
+let loc = null;
+let clientKey = null;
+let poll = null;
+
+if (window.ORDER_CONFIG.testMode) $("#test").classList.remove("hidden");
+
+function show(id) {
+  for (const s of ["start", "menu", "checkout", "track"]) $("#" + s).classList.toggle("hidden", s !== id);
+  $("#cartBar").classList.toggle("hidden", id !== "menu" || cartCount() === 0);
+  $("#confirmBar").classList.toggle("hidden", id !== "checkout");
+  if (id !== "track" && poll) { clearInterval(poll); poll = null; }
+  scrollTo(0, 0);
+}
+const saveCart = () => localStorage.setItem("shkad_cart", JSON.stringify(cart));
+const cartCount = () => Object.values(cart).reduce((a, b) => a + b, 0);
+const itemById = (id) => menu.items.find((i) => i.id === Number(id));
+function cartTotal() {
+  return Object.entries(cart).reduce((t, [id, q]) => t + (itemById(id)?.price_iqd || 0) * q, 0);
+}
+
+async function loadMenu() {
+  menu = await api({ op: "menu" });
+  if (!menu.items) { $("#menuList").innerHTML = `<div class="card">${say(menu.result)}</div>`; return; }
+  for (const id of Object.keys(cart)) if (!itemById(id)) delete cart[id];
+  saveCart();
+  renderMenu();
+}
+
+function renderMenu() {
+  if (menu.items.length === 0) {
+    $("#menuList").innerHTML = `<div class="card">نعتذر منك، ماكو مطاعم مفتوحة هسه. جرّب بعد شوية.</div>`;
+    return;
+  }
+  let html = "", cat = null;
+  for (const i of menu.items) {
+    if (i.category !== cat) { cat = i.category; html += `<h2 class="cat">${esc(cat)}</h2>`; }
+    const q = cart[i.id] || 0;
+    const img = i.image_path && menu.media_base_url
+      ? `<img loading="lazy" src="${esc(menu.media_base_url + "/" + i.image_path)}" alt="${esc(i.name)}">`
+      : `<div class="ph">🍽️</div>`;
+    html += `<div class="card item">${img}<div class="info"><h3>${esc(i.name)}</h3>
+      ${i.description ? `<p>${esc(i.description)}</p>` : ""}
+      <div class="row" style="align-items:center"><span class="price">${iqd(i.price_iqd)}</span>
+      <div class="qty" style="justify-content:flex-end">
+        ${q ? `<button data-dec="${i.id}" aria-label="تقليل">−</button><span>${q}</span>` : ""}
+        <button data-inc="${i.id}" aria-label="إضافة">+</button></div></div></div></div>`;
+  }
+  $("#menuList").innerHTML = html;
+  const n = cartCount();
+  $("#cartBtn").textContent = `🛒 السلة: ${n} ${n === 1 ? "صنف" : "أصناف"} · ${iqd(cartTotal())} · إكمال الطلب`;
+  $("#cartBar").classList.toggle("hidden", n === 0 || $("#menu").classList.contains("hidden"));
+}
+
+$("#menuList").addEventListener("click", (e) => {
+  const inc = e.target.dataset.inc, dec = e.target.dataset.dec;
+  if (inc) cart[inc] = Math.min(99, (cart[inc] || 0) + 1);
+  if (dec) { cart[dec] = (cart[dec] || 0) - 1; if (cart[dec] <= 0) delete cart[dec]; }
+  if (inc || dec) { saveCart(); renderMenu(); }
+});
+
+function renderSummary() {
+  let html = "";
+  for (const [id, q] of Object.entries(cart)) {
+    const i = itemById(id);
+    html += `<div><span>${esc(i.name)} × ${q}</span><span>${iqd(i.price_iqd * q)}</span></div>`;
+  }
+  const fee = menu.delivery_fee_iqd || 0;
+  html += `<div><span>التوصيل</span><span>${iqd(fee)}</span></div>`;
+  html += `<div class="total"><span>المبلغ نقدًا عند الاستلام</span><span>${iqd(cartTotal() + fee)}</span></div>`;
+  html += `<p class="muted">الوقت المتوقع للتوصيل: ${menu.eta_minutes || 40} دقيقة.</p>`;
+  $("#sumLines").innerHTML = html;
+}
+
+$("#cartBtn").onclick = () => { renderSummary(); clientKey = crypto.randomUUID(); show("checkout"); };
+$("#backBtn").onclick = () => { show("menu"); renderMenu(); };
+$("#locBtn").onclick = () => {
+  if (!navigator.geolocation) { toast("متصفحك ما يدعم مشاركة الموقع."); return; }
+  $("#locNote").textContent = "نجيب موقعك...";
+  navigator.geolocation.getCurrentPosition((p) => {
+    loc = { lat: p.coords.latitude, lng: p.coords.longitude };
+    $("#locNote").textContent = `✅ وصل موقعك (دقة تقريبية ${Math.round(p.coords.accuracy)} متر).`;
+    $("#confirmBtn").disabled = false;
+  }, () => {
+    $("#locNote").textContent = "ما وصلنا موقعك. اسمح للصفحة تستخدم الموقع من إعدادات المتصفح وجرّب مرة ثانية.";
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+};
+
+$("#confirmBtn").onclick = async () => {
+  if (!loc) return;
+  $("#confirmBtn").disabled = true;
+  const r = await api({
+    op: "customer.order", token,
+    items: Object.entries(cart).map(([id, q]) => ({ menu_item_id: Number(id), quantity: q })),
+    lat: loc.lat, lng: loc.lng, notes: $("#notes").value.trim() || null, client_key: clientKey,
+  });
+  if (r.result === "placed" || r.result === "duplicate") {
+    cart = {}; saveCart(); $("#notes").value = "";
+    toast(`استلمنا طلبك رقم ${r.order_no} ✅`);
+    openTrack();
+    return;
+  }
+  if (r.result === "no_session") { localStorage.removeItem(KEY); token = null; show("start"); return; }
+  if (r.result === "item_unavailable") {
+    for (const id of r.missing_items || []) delete cart[id];
+    saveCart(); await loadMenu(); show("menu"); renderMenu();
+  }
+  toast(say(r.result), 5000);
+  $("#confirmBtn").disabled = false;
+};
+
+$("#startBtn").onclick = async () => {
+  const r = await api({ op: "customer.start", name: $("#name").value.trim(), phone: $("#phone").value.trim() });
+  if (r.result !== "ok") { toast(say(r.result), 5000); return; }
+  token = r.token; localStorage.setItem(KEY, token);
+  $("#who").textContent = r.name;
+  await loadMenu(); show("menu"); renderMenu();
+};
+
+const ORDER_STEPS = ["WAITING_RESTAURANT", "ACCEPTED", "PREPARING", "READY", "OUT_FOR_DELIVERY", "DELIVERED", "COMPLETED"];
+function renderOrder(o) {
+  const step = ORDER_STEPS.indexOf(o.status);
+  const lines = (o.items || []).map((i) => `<div><span>${esc(i.name)} × ${i.quantity}</span><span>${iqd(i.line_total_iqd)}</span></div>`).join("");
+  const canCancel = ["WAITING_RESTAURANT", "ACCEPTED", "PREPARING"].includes(o.status);
+  let actions = "";
+  if (canCancel) actions += `<button class="sec" data-act="cancel" data-id="${o.order_id}">إلغاء الطلب</button>`;
+  if (o.status === "DELIVERED") {
+    actions += `<p><b>وصلك الطلب؟</b></p><div class="row"><button class="main" data-act="received" data-id="${o.order_id}">استلمت الطلب</button>
+      <button class="sec" data-act="not_received" data-id="${o.order_id}">لم يصلني</button></div>`;
+  }
+  if (o.status === "COMPLETED" && !o.rated) {
+    actions += `<p><b>شلون كان الطلب؟</b></p><div class="stars">${[1, 2, 3, 4, 5].map((n) =>
+      `<button data-act="rate" data-v="${n}" data-id="${o.order_id}" aria-label="${n} من 5">⭐</button>`).join("")}</div>`;
+  }
+  if (o.status === "COMPLETED" && o.rated) actions += `<p>شكرًا لتقييمك 🌟 بالعافية!</p>`;
+  if (o.status === "NO_RESTAURANT") actions += `<p class="muted">تگدر تحاول بعد شوية، وما ينحسب عليك من طلبات اليوم.</p>`;
+  return `<div class="card"><div class="muted">طلب رقم ${o.order_no}${o.restaurant_name ? " · " + esc(o.restaurant_name) : ""}</div>
+    <div class="status">${STATUS_AR[o.status] || o.status}</div>
+    ${step >= 0 ? `<div class="steps">${ORDER_STEPS.slice(0, 6).map((_, k) => `<i class="${k <= step ? "on" : ""}"></i>`).join("")}</div>` : ""}
+    <div class="lines">${lines}<div class="total"><span>المبلغ نقدًا</span><span>${iqd(o.grand_total_iqd)}</span></div></div>
+    ${o.status === "ACCEPTED" || o.status === "PREPARING" ? `<p class="muted">الوقت المتوقع ${o.eta_minutes} دقيقة.</p>` : ""}
+    <div>${actions}</div></div>`;
+}
+
+async function refreshTrack() {
+  const s = await api({ op: "customer.state", token });
+  if (s.result === "no_session") { localStorage.removeItem(KEY); token = null; show("start"); return; }
+  if (s.result !== "ok") return;
+  $("#orders").innerHTML = s.orders.length ? s.orders.map(renderOrder).join("") : `<div class="card">ماكو طلبات حالية.</div>`;
+}
+function openTrack() {
+  show("track");
+  refreshTrack();
+  poll = setInterval(refreshTrack, 5000);
+}
+$("#orders").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  b.disabled = true;
+  const r = await api({ op: "customer.action", token, action: b.dataset.act, order_id: b.dataset.id,
+                        value: b.dataset.v ? Number(b.dataset.v) : undefined });
+  const msgs = { cancelled: "تم إلغاء طلبك.", asked_restaurant: "مرت 3 دقائق، فسألنا المطعم عن الإلغاء وراح نبلغك.",
+                 completed: "شكرًا لك! بالعافية.", disputed: "نعتذر منك! سجلنا أن الطلب ما وصلك وراح نتابع.", rated: "شكرًا لتقييمك 🌟" };
+  toast(msgs[r.result] || say(r.result));
+  refreshTrack();
+});
+$("#newBtn").onclick = async () => { await loadMenu(); show("menu"); renderMenu(); };
+
+(async function init() {
+  if (!token) { show("start"); return; }
+  const s = await api({ op: "customer.state", token });
+  if (s.result !== "ok") { localStorage.removeItem(KEY); token = null; show("start"); return; }
+  $("#who").textContent = s.name || "";
+  await loadMenu();
+  const active = (s.orders || []).some((o) => !["COMPLETED", "CANCELLED", "NO_RESTAURANT"].includes(o.status) || (o.status === "COMPLETED" && !o.rated));
+  if (active) openTrack(); else { show("menu"); renderMenu(); }
+})();
+</script>
+</body>
+</html>
